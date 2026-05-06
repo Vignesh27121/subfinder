@@ -4,11 +4,22 @@ package virustotal
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
 
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
+)
+
+// VirusTotal's public API caps subdomain pages at 40 results and the free
+// tier allows 500 requests/day across all of the user's runs. Following a
+// long cursor on a single popular root domain can therefore exhaust the
+// entire daily quota in one invocation (see #1718). Cap the pagination by
+// default so a single domain can't starve the rest of the run.
+const (
+	pageLimit       = 40
+	defaultMaxPages = 10
 )
 
 type response struct {
@@ -52,20 +63,24 @@ func (s *Source) Run(ctx context.Context, domain string, session *subscraping.Se
 			return
 		}
 		var cursor = ""
-		for {
+		for page := 0; page < defaultMaxPages; page++ {
 			select {
 			case <-ctx.Done():
 				return
 			default:
 			}
-			var url = fmt.Sprintf("https://www.virustotal.com/api/v3/domains/%s/subdomains?limit=40", domain)
+			var url = fmt.Sprintf("https://www.virustotal.com/api/v3/domains/%s/subdomains?limit=%d", domain, pageLimit)
 			if cursor != "" {
 				url = fmt.Sprintf("%s&cursor=%s", url, cursor)
 			}
 			s.requests++
 			resp, err := session.Get(ctx, url, "", map[string]string{"x-apikey": randomApiKey})
 			if err != nil {
-				results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+				if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: fmt.Errorf("virustotal free-tier quota exhausted (HTTP 429); some subdomains for %s may be missing", domain)}
+				} else {
+					results <- subscraping.Result{Source: s.Name(), Type: subscraping.Error, Error: err}
+				}
 				s.errors++
 				session.DiscardHTTPResponse(resp)
 				return
