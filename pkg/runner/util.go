@@ -13,7 +13,7 @@ func loadFromFile(file string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	items := make([]string, 0, 64)
 	scanner := bufio.NewScanner(f)
